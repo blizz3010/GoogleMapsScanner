@@ -63,6 +63,10 @@ class PlacesClient {
     const url = `${GOOGLE_PLACES_URL}?${params.toString()}`;
 
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt += 1) {
+      if (this.apiCallsUsed >= this.maxCalls) {
+        return { results: [], hasMore: false, limitReached: true };
+      }
+
       try {
         const response = await fetch(url);
         this.apiCallsUsed += 1;
@@ -74,16 +78,20 @@ class PlacesClient {
         }
 
         const data = await response.json();
+        const canRetry = attempt < MAX_RETRIES && this.apiCallsUsed < this.maxCalls;
 
-        if (data.status === 'INVALID_REQUEST' && pageToken && attempt < MAX_RETRIES) {
+        if (data.status === 'INVALID_REQUEST' && pageToken && canRetry) {
           await sleep(1000 * attempt);
           continue;
         }
 
         if (!['OK', 'ZERO_RESULTS'].includes(data.status)) {
-          if (attempt < MAX_RETRIES) {
+          if (canRetry) {
             await sleep(1000 * attempt);
             continue;
+          }
+          if (this.apiCallsUsed >= this.maxCalls) {
+            return { results: [], hasMore: false, limitReached: true };
           }
           throw new Error(`Google Places API error: ${data.status}`);
         }
@@ -95,10 +103,14 @@ class PlacesClient {
           limitReached: false,
         };
       } catch (error) {
-        if (attempt === MAX_RETRIES) {
-          throw error;
+        if (attempt < MAX_RETRIES && this.apiCallsUsed < this.maxCalls) {
+          await sleep(1000 * attempt);
+          continue;
         }
-        await sleep(1000 * attempt);
+        if (this.apiCallsUsed >= this.maxCalls) {
+          return { results: [], hasMore: false, limitReached: true };
+        }
+        throw error;
       }
     }
 
