@@ -1,4 +1,3 @@
-const { initDb, insertBusinesses, closeDb } = require('./db');
 const { PlacesClient } = require('./places');
 const { PriorityQueue, PRIORITY } = require('./queue');
 
@@ -22,7 +21,28 @@ function createNeighbors(point) {
   ];
 }
 
+async function processScanResults(results, seenPlaceIds, insertBusinesses) {
+  const newResults = [];
+  const batchSeen = new Set();
+
+  for (const place of results) {
+    if (place.place_id && !seenPlaceIds.has(place.place_id) && !batchSeen.has(place.place_id)) {
+      batchSeen.add(place.place_id);
+      newResults.push(place);
+    }
+  }
+
+  const { insertedCount } = await insertBusinesses(newResults);
+
+  for (const placeId of batchSeen) {
+    seenPlaceIds.add(placeId);
+  }
+
+  return { insertedCount, newResults };
+}
+
 async function run() {
+  const { initDb, insertBusinesses, closeDb } = require('./db');
   const apiKey = process.env.GOOGLE_PLACES_API_KEY;
   const maxApiCalls = Number(process.env.MAX_API_CALLS || 3000);
 
@@ -53,15 +73,11 @@ async function run() {
         radius: SCAN_RADIUS_METERS,
       });
 
-      const newResults = [];
-      for (const place of results) {
-        if (place.place_id && !seenPlaceIds.has(place.place_id)) {
-          seenPlaceIds.add(place.place_id);
-          newResults.push(place);
-        }
-      }
-
-      const { insertedCount } = await insertBusinesses(newResults);
+      const { insertedCount, newResults } = await processScanResults(
+        results,
+        seenPlaceIds,
+        insertBusinesses,
+      );
       totalStored += insertedCount;
 
       console.log(
@@ -101,12 +117,19 @@ async function run() {
   console.log(`Scan complete. Total businesses stored: ${totalStored}. API calls used: ${placesClient.apiCallsUsed}.`);
 }
 
-run().catch(async (error) => {
-  console.error('Fatal scanner error:', error);
-  try {
-    await closeDb();
-  } catch (_) {
-    // Ignore close errors.
-  }
-  process.exit(1);
-});
+if (require.main === module) {
+  run().catch(async (error) => {
+    console.error('Fatal scanner error:', error);
+    try {
+      const { closeDb } = require('./db');
+      await closeDb();
+    } catch (_) {
+      // Ignore close errors.
+    }
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  processScanResults,
+};
